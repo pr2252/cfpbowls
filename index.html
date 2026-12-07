@@ -604,7 +604,6 @@
       const color = CATEGORY_COLORS[cat];
       const capacityStr = g.capacity ? Number(g.capacity).toLocaleString() : 'N/A';
 
-      // Check if this stadium hosts multiple postseason games in the current filter
       const venueKey = getVenueKey(g);
       const coHostedGames = filteredGames.filter(item => getVenueKey(item) === venueKey && item.id !== g.id);
 
@@ -679,7 +678,6 @@
         return cfp ? showCfpEnabled : showBowlsEnabled;
       });
 
-      // Group filtered games by venue so multi-game stadiums render cleanly without overlapping pins
       const venueGroups = new Map();
       filteredGames.forEach(g => {
         const key = getVenueKey(g);
@@ -748,71 +746,120 @@
       map.fitBounds(bounds, { padding: [45, 45], maxZoom: 6, duration: 0.8 });
     }
 
-    window.handleBowlGvizResponse = function(response) {
-      if (!response || !response.table) return;
-
-      // In the "2026-27 Bowl Games" tab, row 4 (index 3) holds the table headers:
-      // Date | Time (ET) | Type | Bowl / Game | Matchup | TV | Metro Area | Venue City | Venue Name | Venue Capacity | Latitude | Longitude | Venue Wiki
+    function parseGvizTable(response) {
+      if (!response || !response.table) return [];
       const rawRows = response.table.rows || [];
       let headerIdx = -1;
       let colHeaders = [];
 
-      for (let i = 0; i < Math.min(rawRows.length, 10); i++) {
-        const cells = (rawRows[i] && rawRows[i].c) || [];
-        const vals = cells.map(c => (c && c.v !== null && c.v !== undefined) ? String(c.v).trim() : '');
-        if (vals.some(v => v.toLowerCase() === 'bowl / game') && vals.some(v => v.toLowerCase() === 'latitude')) {
-          headerIdx = i;
-          colHeaders = vals;
-          break;
+      if (response.table.cols && response.table.cols.length >= 12) {
+        const colLabels = response.table.cols.map(c => {
+          const lbl = (c && c.label) ? String(c.label).trim() : '';
+          const parts = lbl.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          return parts.length ? parts[parts.length - 1] : '';
+        });
+        if (colLabels.some(v => v.toLowerCase().includes('bowl')) && colLabels.some(v => v.toLowerCase().includes('latitude'))) {
+          colHeaders = colLabels;
+          headerIdx = -1;
         }
       }
 
-      // Fallback if gviz promotes row 4 to table.cols automatically
-      let dataStartIdx = headerIdx + 1;
-      if (headerIdx === -1 && response.table.cols) {
-        colHeaders = response.table.cols.map(c => (c && c.label) ? c.label.trim() : '');
-        dataStartIdx = 0;
+      if (!colHeaders.length) {
+        for (let i = 0; i < Math.min(rawRows.length, 10); i++) {
+          const cells = (rawRows[i] && rawRows[i].c) || [];
+          const vals = cells.map(c => (c && c.v !== null && c.v !== undefined) ? String(c.v).trim() : '');
+          if (vals.some(v => v.toLowerCase().includes('bowl')) && vals.some(v => v.toLowerCase().includes('latitude'))) {
+            headerIdx = i;
+            colHeaders = vals;
+            break;
+          }
+        }
       }
 
-      const parsed = [];
-      for (let r = dataStartIdx; r < rawRows.length; r++) {
-        const cells = (rawRows[r] && rawRows[r].c) || [];
-        const rowObj = {};
-        colHeaders.forEach((h, cIdx) => {
-          if (!h) return;
-          const cell = cells[cIdx];
-          rowObj[h.toLowerCase()] = (cell && cell.f) ? cell.f : ((cell && cell.v !== null && cell.v !== undefined) ? cell.v : '');
-        });
+      const idxMap = {
+        date: colHeaders.findIndex(h => h.toLowerCase() === 'date'),
+        timeEt: colHeaders.findIndex(h => h.toLowerCase().startsWith('time')),
+        type: colHeaders.findIndex(h => h.toLowerCase() === 'type'),
+        bowlName: colHeaders.findIndex(h => h.toLowerCase().includes('bowl')),
+        matchup: colHeaders.findIndex(h => h.toLowerCase() === 'matchup'),
+        tv: colHeaders.findIndex(h => h.toLowerCase() === 'tv'),
+        metroArea: colHeaders.findIndex(h => h.toLowerCase().includes('metro')),
+        venueCity: colHeaders.findIndex(h => h.toLowerCase().includes('city')),
+        venueName: colHeaders.findIndex(h => h.toLowerCase().includes('venue name')),
+        capacity: colHeaders.findIndex(h => h.toLowerCase().includes('capacity')),
+        lat: colHeaders.findIndex(h => h.toLowerCase().includes('latitude')),
+        lng: colHeaders.findIndex(h => h.toLowerCase().includes('longitude')),
+        wikiUrl: colHeaders.findIndex(h => h.toLowerCase().includes('wiki'))
+      };
 
-        const bowlName = String(rowObj['bowl / game'] || '').trim();
-        const venueName = String(rowObj['venue name'] || '').trim();
-        const rawLat = cells[colHeaders.findIndex(h => h.toLowerCase() === 'latitude')];
-        const rawLng = cells[colHeaders.findIndex(h => h.toLowerCase() === 'longitude')];
-        const lat = parseFloat(rawLat && rawLat.v !== undefined ? rawLat.v : rowObj['latitude']);
-        const lng = parseFloat(rawLng && rawLng.v !== undefined ? rawLng.v : rowObj['longitude']);
+      const colIdx = {
+        date: idxMap.date !== -1 ? idxMap.date : 0,
+        timeEt: idxMap.timeEt !== -1 ? idxMap.timeEt : 1,
+        type: idxMap.type !== -1 ? idxMap.type : 2,
+        bowlName: idxMap.bowlName !== -1 ? idxMap.bowlName : 3,
+        matchup: idxMap.matchup !== -1 ? idxMap.matchup : 4,
+        tv: idxMap.tv !== -1 ? idxMap.tv : 5,
+        metroArea: idxMap.metroArea !== -1 ? idxMap.metroArea : 6,
+        venueCity: idxMap.venueCity !== -1 ? idxMap.venueCity : 7,
+        venueName: idxMap.venueName !== -1 ? idxMap.venueName : 8,
+        capacity: idxMap.capacity !== -1 ? idxMap.capacity : 9,
+        lat: idxMap.lat !== -1 ? idxMap.lat : 10,
+        lng: idxMap.lng !== -1 ? idxMap.lng : 11,
+        wikiUrl: idxMap.wikiUrl !== -1 ? idxMap.wikiUrl : 12
+      };
+
+      const cellText = (cells, i) => {
+        const c = cells[i];
+        if (!c) return '';
+        if (c.f !== undefined && c.f !== null && String(c.f).trim() !== '') return String(c.f).trim();
+        if (c.v !== undefined && c.v !== null) return String(c.v).trim();
+        return '';
+      };
+
+      const cellNum = (cells, i) => {
+        const c = cells[i];
+        if (!c) return NaN;
+        if (typeof c.v === 'number') return c.v;
+        const raw = (c.v !== undefined && c.v !== null) ? String(c.v) : (c.f || '');
+        return parseFloat(String(raw).replace(/,/g, '').trim());
+      };
+
+      const parsed = [];
+      const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+      for (let r = startRow; r < rawRows.length; r++) {
+        const cells = (rawRows[r] && rawRows[r].c) || [];
+        if (cells.length < 12) continue;
+
+        const bowlName = cellText(cells, colIdx.bowlName);
+        const venueName = cellText(cells, colIdx.venueName);
+        const lat = cellNum(cells, colIdx.lat);
+        const lng = cellNum(cells, colIdx.lng);
 
         if (!bowlName || !venueName || isNaN(lat) || isNaN(lng)) continue;
 
-        const rawCap = cells[colHeaders.findIndex(h => h.toLowerCase() === 'venue capacity')];
-        const capVal = rawCap && rawCap.v !== undefined ? rawCap.v : rowObj['venue capacity'];
-
+        const capNum = cellNum(cells, colIdx.capacity);
         parsed.push({
           id: parsed.length + 1,
-          date: String(rowObj['date'] || '').trim(),
-          timeEt: String(rowObj['time (et)'] || '').trim(),
-          type: String(rowObj['type'] || '').trim(),
+          date: cellText(cells, colIdx.date),
+          timeEt: cellText(cells, colIdx.timeEt),
+          type: cellText(cells, colIdx.type),
           bowlName,
-          matchup: String(rowObj['matchup'] || '').trim(),
-          tv: String(rowObj['tv'] || '').trim(),
-          metroArea: String(rowObj['metro area'] || '').trim(),
-          venueCity: String(rowObj['venue city'] || '').trim(),
+          matchup: cellText(cells, colIdx.matchup),
+          tv: cellText(cells, colIdx.tv),
+          metroArea: cellText(cells, colIdx.metroArea),
+          venueCity: cellText(cells, colIdx.venueCity),
           venueName,
-          capacity: capVal,
+          capacity: !isNaN(capNum) ? capNum : cellText(cells, colIdx.capacity),
           coords: [lat, lng],
-          wikiUrl: String(rowObj['venue wiki'] || '').trim()
+          wikiUrl: cellText(cells, colIdx.wikiUrl)
         });
       }
+      return parsed;
+    }
 
+    window.handleBowlGvizResponse = function(response) {
+      const parsed = parseGvizTable(response);
+      if (!parsed.length) return;
       allGames = parsed;
       currentGameIndex = -1;
       updateMapAndLists();
@@ -855,10 +902,16 @@
       showGameDetails(g, currentGameIndex);
     });
 
-    const gvizUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?sheet=${encodeURIComponent(SHEET_NAME)}&tqx=responseHandler:handleBowlGvizResponse`;
-    const script = document.createElement('script');
-    script.src = gvizUrl;
-    document.body.appendChild(script);
+    function loadSheetData() {
+      const gvizUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?sheet=${encodeURIComponent(SHEET_NAME)}&range=A4:M100&headers=1&tqx=responseHandler:handleBowlGvizResponse`;
+      const script = document.createElement('script');
+      script.src = gvizUrl;
+      script.onerror = () => {
+        document.getElementById('active-count').textContent = 'Sheet access error — check sharing';
+      };
+      document.body.appendChild(script);
+    }
+    loadSheetData();
 
     map.on('zoomend', updateBasemapForZoom);
   </script>
