@@ -359,6 +359,24 @@
       padding: 6px 8px;
       margin-top: 4px;
     }
+
+    .leaflet-tooltip.venue-zoom-label {
+      background: rgba(15, 23, 42, 0.92);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.25;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+      white-space: nowrap;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    .leaflet-tooltip.venue-zoom-label::before {
+      display: none;
+    }
   </style>
 </head>
 <body>
@@ -427,9 +445,32 @@
     let currentGameIndex = -1;
     let markersByVenueKey = {};
     let filterMode = 'ALL'; // 'ALL' | 'CFP' | 'BOWLS'
+    const ZOOM_LABEL_THRESHOLD = 6; // Zoom >= 6 (regional/metro scale) shows permanent venue pop-up labels
+    let venueLabelEntries = [];
 
     function getNationalZoom() {
       return window.innerWidth <= 1100 ? 3 : 4;
+    }
+
+    function updateZoomLabels() {
+      const showLabels = map.getZoom() >= ZOOM_LABEL_THRESHOLD;
+      venueLabelEntries.forEach(({ marker, labelTooltip, openHandler }) => {
+        if (showLabels) {
+          if (!marker.getTooltip()) {
+            marker.bindTooltip(labelTooltip);
+          }
+          if (!marker.isTooltipOpen()) {
+            marker.openTooltip();
+          }
+          const ttEl = labelTooltip.getElement();
+          if (ttEl && openHandler && !ttEl._boundClick) {
+            ttEl._boundClick = true;
+            ttEl.addEventListener('click', openHandler);
+          }
+        } else if (marker.isTooltipOpen()) {
+          marker.closeTooltip();
+        }
+      });
     }
 
     function updateBasemapForZoom() {
@@ -440,6 +481,7 @@
         map.addLayer(targetLayer);
         activeBasemapLayer = targetLayer;
       }
+      updateZoomLabels();
     }
 
     function isCfpGame(game) {
@@ -674,6 +716,7 @@
     function updateMapAndLists() {
       venueLayer.clearLayers();
       markersByVenueKey = {};
+      venueLabelEntries = [];
 
       filteredGames = allGames.filter(g => {
         if (filterMode === 'CFP') return isCfpGame(g);
@@ -711,18 +754,36 @@
           fillOpacity: 0.95
         }).addTo(venueLayer);
 
-        const tooltipLabel = gamesAtVenue.length > 1
+        const labelText = gamesAtVenue.length > 1
           ? `${primary.venueName} (${gamesAtVenue.length} games)`
-          : `${primary.bowlName} — ${primary.venueName}`;
-        marker.bindTooltip(tooltipLabel, { direction: 'top', offset: [0, -6] });
+          : `${primary.venueName} — ${primary.bowlName}`;
 
-        marker.on('click', () => {
+        const openDetailHandler = () => {
           const idx = filteredGames.findIndex(item => item.id === primary.id);
           map.flyTo(primary.coords, 15, { duration: 0.8 });
           showGameDetails(primary, idx);
+        };
+
+        const labelTooltip = L.tooltip({
+          permanent: true,
+          direction: 'top',
+          offset: [0, -8],
+          interactive: true,
+          className: 'venue-zoom-label'
+        }).setContent(labelText);
+
+        marker.bindTooltip(labelTooltip);
+        marker.on('click', openDetailHandler);
+        marker.on('tooltipopen', () => {
+          const el = labelTooltip.getElement();
+          if (el && !el._boundClick) {
+            el._boundClick = true;
+            el.addEventListener('click', openDetailHandler);
+          }
         });
 
         markersByVenueKey[key] = marker;
+        venueLabelEntries.push({ marker, labelTooltip, openHandler: openDetailHandler });
       });
 
       syncFilterButtonStyles();
